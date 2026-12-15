@@ -50,6 +50,7 @@ In the first terminal, start the simulator manager from the openpilot checkout. 
 ```bash
 source .venv/bin/activate
 export OPENPILOT_PREFIX=carla
+mkdir -p "/dev/shm/msgq_$OPENPILOT_PREFIX"
 ./openpilot/tools/sim/launch_openpilot.sh
 ```
 

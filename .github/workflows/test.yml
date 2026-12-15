@@ -59,4 +59,5 @@ jobs:
           source .venv/bin/activate
           uv pip install ..
           export PYTHONPATH="$PWD:$PWD/msgq_repo:$PWD/opendbc_repo"
+          mkdir -p "/dev/shm/msgq_$OPENPILOT_PREFIX"
           timeout 60 python ../tests/ipc_smoke.py
