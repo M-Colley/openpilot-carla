@@ -8,14 +8,38 @@ import sys
 import time
 
 import numpy as np
+from packaging.version import InvalidVersion, Version
 
 from .controls import HOLD
 from .drive import drive
 from .session import Config, connect
 
+MIN_OPENPILOT = Version("1.0")
+
+
+def require_openpilot() -> Version:
+    """Check the release reported by the active openpilot checkout."""
+    try:
+        from openpilot.common.version import get_version
+
+        release = get_version()
+        version = Version(release)
+    except (ImportError, OSError, IndexError, InvalidVersion) as exc:
+        raise RuntimeError(
+            f"Cannot determine openpilot version. Activate a built openpilot {MIN_OPENPILOT} "
+            f"or newer environment. {exc}"
+        ) from exc
+    if version < MIN_OPENPILOT:
+        raise RuntimeError(
+            f"Found openpilot {version}. This adapter requires openpilot {MIN_OPENPILOT} or newer."
+        )
+    return version
+
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Connect openpilot's simulator to CARLA 1.0.")
+    parser = argparse.ArgumentParser(
+        description=f"Connect openpilot {MIN_OPENPILOT} or newer to CARLA 1.0."
+    )
     defaults = Config()
     parser.add_argument("--host", default=defaults.host)
     parser.add_argument("--port", type=int, default=defaults.port, help="CARLA RPC port")
@@ -88,6 +112,7 @@ def run(args):
                 "Run the drive in the Linux openpilot environment. Try --check here."
             )
         os.environ["SIMULATION"] = "1"
+        require_openpilot()
         try:
             from .pilot import Pilot
         except (ImportError, OSError) as exc:

@@ -76,6 +76,7 @@ dependencies = [
     { name = "carla" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
+    { name = "packaging" },
 ]
 
 [package.dev-dependencies]
@@ -89,6 +90,7 @@ requires-dist = [
     { name = "carla", specifier = "==1.0" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "opencv-python-headless", specifier = ">=4.10" },
+    { name = "packaging", specifier = ">=24" },
 ]
 
 [package.metadata.requires-dev]

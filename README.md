@@ -1,8 +1,10 @@
-# openpilot for CARLA 1.0
+# openpilot 1.0+ for CARLA 1.0
 
 [![Tests](https://github.com/M-Colley/openpilot-carla/actions/workflows/test.yml/badge.svg)](https://github.com/M-Colley/openpilot-carla/actions/workflows/test.yml)
 
 This Python adapter connects the [openpilot simulator](https://github.com/commaai/openpilot/tree/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/tools/sim) to [CARLA 1.0](https://github.com/carla-simulator/carla/releases/tag/1.0). It sends road images, motion, GPS and simulated Honda Civic CAN messages to openpilot. It applies openpilot's steering and acceleration commands to a CARLA vehicle. Both upstream repositories stay unchanged.
+
+**Driving requires openpilot 1.0 or newer.** The adapter checks the [openpilot release version](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/common/version.py#L20-L23) before connecting to CARLA. CI tests the [1.0 release commit](https://github.com/commaai/openpilot/commit/5df3948e31e94c423a7402d06a19d7c3cf64383d). The standalone `--check` sensor probe runs without openpilot.
 
 Use this software in simulation only. The adapter emulates vehicle hardware and driver monitoring. The automated tests use synthetic sensor inputs. A rendered closed-loop drive still needs verification.
 

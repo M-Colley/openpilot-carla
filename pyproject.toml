@@ -5,11 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "openpilot-carla"
 version = "0.1.0"
-description = "Run openpilot's simulator against CARLA 1.0"
+description = "Run the openpilot 1.0 or newer simulator against CARLA 1.0"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12,<3.13"
-dependencies = ["carla==1.0", "numpy>=2.0", "opencv-python-headless>=4.10"]
+dependencies = ["carla==1.0", "numpy>=2.0", "opencv-python-headless>=4.10", "packaging>=24"]
 
 [project.urls]
 Repository = "https://github.com/M-Colley/openpilot-carla"

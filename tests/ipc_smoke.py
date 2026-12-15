@@ -9,6 +9,7 @@ from openpilot.cereal import messaging
 from openpilot.cereal.visionipc import VisionStreamType
 
 from openpilot_carla.camera import HEIGHT, WIDTH
+from openpilot_carla.cli import MIN_OPENPILOT, require_openpilot
 from openpilot_carla.controls import HOLD
 from openpilot_carla.pilot import Pilot
 from openpilot_carla.session import Observation
@@ -20,6 +21,7 @@ def image(pixel, divisor=1):
 
 
 def main():
+    assert require_openpilot() == MIN_OPENPILOT, "CI must exercise the minimum openpilot release"
     controls = messaging.PubMaster(["carControl", "selfdriveState"])
     pilot = Pilot(dual_camera=True, auto_engage=True)
     signals = messaging.SubMaster(
