@@ -1,5 +1,6 @@
 """Exercise native openpilot publishers and subscribers in an isolated Linux process."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 from msgq.visionipc import VisionIpcClient
@@ -13,8 +14,9 @@ from openpilot_carla.pilot import Pilot
 from openpilot_carla.session import Observation
 
 
-def image(pixel):
-    return SimpleNamespace(width=WIDTH, height=HEIGHT, raw_data=bytes(pixel) * (WIDTH * HEIGHT))
+def image(pixel, divisor=1):
+    w, h = WIDTH // divisor, HEIGHT // divisor
+    return SimpleNamespace(width=w, height=h, raw_data=bytes(pixel) * (w * h))
 
 
 def main():
@@ -66,6 +68,13 @@ def main():
     assert list(signals["gpsLocationExternal"].vNED) == [4, 3, 0]
     assert signals["gpsLocationExternal"].speed == 5.0
 
+    half = replace(obs, frame=43, road=image((0, 255, 0, 255), 2), wide=image((0, 0, 0, 255), 2))
+    pilot.send_images(half)
+    assert road.recv(timeout_ms=1000).data[0] == 145
+    assert wide.recv(timeout_ms=1000).data[0] == 16
+    assert road.frame_id == wide.frame_id == 1
+    assert (road.width, road.height) == (WIDTH, HEIGHT)
+
     active = messaging.new_message("selfdriveState", valid=True)
     active.selfdriveState.active = True
     controls.send("selfdriveState", active)
@@ -82,7 +91,7 @@ def main():
     assert vehicle.steer < 0 and abs(vehicle.throttle - 0.5) < 1e-6 and vehicle.brake == 0
     pilot.update(obs, "3")
     assert pilot.state.cruise_button == CruiseButtons.CANCEL
-    print("Passed CAN, IMU, GPS, dual VisionIPC, cruise and actuator checks.")
+    print("Passed CAN, IMU, GPS, native and upscaled dual VisionIPC, cruise and actuator checks.")
 
 
 if __name__ == "__main__":

@@ -39,6 +39,12 @@ def test_tightly_packed_nv12():
     assert to_nv12(image, (2, 2, 1, 6)) == bytes((16, 16, 16, 16, 128, 128))
 
 
+def test_remote_stream_is_resized_before_nv12_padding():
+    image = SimpleNamespace(width=2, height=2, raw_data=bytes([0, 0, 255, 255]) * 4)
+    nv12 = to_nv12(image, (6, 4, 2, 40), upscale=True)
+    assert nv12 == (bytes([82] * 4 + [0, 0]) * 4 + bytes([90, 240, 90, 240, 0, 0]) * 2 + bytes(4))
+
+
 @pytest.mark.parametrize(("width", "height"), [(0, 2), (2, -2), (3, 2), (2, 3), (2.0, 2)])
 def test_nv12_rejects_invalid_image_dimensions(width, height):
     image = SimpleNamespace(width=width, height=height, raw_data=bytes(16))

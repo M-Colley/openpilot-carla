@@ -10,7 +10,7 @@ from queue import Empty, Full, Queue
 import carla
 
 from .camera import HEIGHT, NARROW_FOV, WIDE_FOV, WIDTH
-from .controls import STEER_RATIO, Command
+from .controls import HOLD, STEER_RATIO, Command
 
 STEP = 0.05
 
@@ -23,6 +23,11 @@ class Config:
     vehicle: str = "vehicle.tesla.model3"
     spawn_point: int | None = None
     dual_camera: bool = False
+    half_resolution: bool = False
+
+    @property
+    def resolution(self) -> tuple[int, int]:
+        return (WIDTH // 2, HEIGHT // 2) if self.half_resolution else (WIDTH, HEIGHT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +66,10 @@ class Stream:
             try:
                 sample = self.pending.get(timeout=max(0.0, deadline - time.monotonic()))
             except Empty as exc:
-                raise TimeoutError(f"Missing {self.name} for CARLA frame {frame}") from exc
+                raise TimeoutError(
+                    f"Missing {self.name} for CARLA frame {frame}. "
+                    "Check rendering and the server's sensor streaming port (RPC port + 1)."
+                ) from exc
             if sample.frame == frame:
                 return sample
             if sample.frame > frame:
@@ -78,14 +86,33 @@ class Session:
     streams: dict[str, Stream]
     wheel_lock: float
     timeout: float
+    resolution: tuple[int, int]
 
-    def step(self, command: Command) -> Observation:
+    def warmup(self) -> Observation:
+        # Subscription is asynchronous. A sensor can miss the first tick while
+        # opening its TCP stream. Advance the world again only during startup.
+        observation = self.step(HOLD, starting=True)
+        for _ in range(9):
+            observation = self.step(HOLD)
+        return observation
+
+    def step(self, command: Command, *, starting: bool = False) -> Observation:
         self.vehicle.apply_control(command.vehicle_control(self.wheel_lock))
-        frame = self.world.tick(self.timeout)
-        deadline = time.monotonic() + self.timeout
-        data = {name: stream.receive(frame, deadline) for name, stream in self.streams.items()}
+        startup_limit = time.monotonic() + self.timeout if starting else None
+        while True:
+            frame = self.world.tick(self.timeout)
+            now = time.monotonic()
+            deadline = now + self.timeout
+            if startup_limit is not None:
+                deadline = min(now + 0.5, startup_limit)
+            try:
+                data = {k: stream.receive(frame, deadline) for k, stream in self.streams.items()}
+                break
+            except TimeoutError:
+                if startup_limit is None or time.monotonic() >= startup_limit:
+                    raise
         for name in ("road", "wide"):
-            if name in data and (data[name].width, data[name].height) != (WIDTH, HEIGHT):
+            if name in data and (data[name].width, data[name].height) != self.resolution:
                 raise RuntimeError(f"Unexpected {name} resolution on frame {frame}")
 
         velocity = self.vehicle.get_velocity()
@@ -142,12 +169,20 @@ def _spawn(world, library, config):
 def connect(config: Config) -> Iterator[Session]:
     client = carla.Client(config.host, config.port)
     client.set_timeout(config.timeout)
-    local, remote = client.get_client_version(), client.get_server_version()
+    local = client.get_client_version()
+    try:
+        remote = client.get_server_version()
+    except (RuntimeError, OSError) as exc:
+        raise ConnectionError(
+            f"CARLA RPC unavailable at {config.host}:{config.port}. "
+            f"Check server startup, --host, --port and firewall rules. {exc}"
+        ) from exc
     if local != remote or local.split("-")[0] != "1.0":
         raise RuntimeError(
             f"Expected matching CARLA 1.0 builds, got client {local}, server {remote}"
         )
 
+    print(f"CARLA {remote} RPC connected. Starting synchronized sensors.", flush=True)
     world = client.get_world()
     original = world.get_settings()
     if original.synchronous_mode:
@@ -182,8 +217,9 @@ def connect(config: Config) -> Iterator[Session]:
             bp.set_attribute("sensor_tick", "0.0")
             mount = carla.Transform()
             if fov is not None:
-                bp.set_attribute("image_size_x", str(WIDTH))
-                bp.set_attribute("image_size_y", str(HEIGHT))
+                width, height = config.resolution
+                bp.set_attribute("image_size_x", str(width))
+                bp.set_attribute("image_size_y", str(height))
                 bp.set_attribute("fov", str(fov))
                 mount = carla.Transform(carla.Location(x=0.8, z=1.22))
             sensor = world.spawn_actor(bp, mount, attach_to=vehicle)
@@ -192,4 +228,4 @@ def connect(config: Config) -> Iterator[Session]:
             sensor.listen(streams[name].push)
             cleanup.callback(sensor.stop)
 
-        yield Session(world, vehicle, streams, wheel_lock, config.timeout)
+        yield Session(world, vehicle, streams, wheel_lock, config.timeout, config.resolution)

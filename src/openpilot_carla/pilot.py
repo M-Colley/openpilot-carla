@@ -30,8 +30,9 @@ class Pilot:
 
     def send_images(self, obs: Observation):
         # Finish both conversions before stamping the pair in upstream Camerad.
-        road = to_nv12(obs.road, self.layout)
-        wide = to_nv12(obs.wide, self.layout) if obs.wide is not None else None
+        upscale = obs.road.width == W // 2
+        road = to_nv12(obs.road, self.layout, upscale=upscale)
+        wide = to_nv12(obs.wide, self.layout, upscale=upscale) if obs.wide is not None else None
         self.sensors.camerad.cam_send_yuv_road(road)
         if wide is not None:
             self.sensors.camerad.cam_send_yuv_wide_road(wide)

@@ -5,10 +5,10 @@ import math
 import os
 import signal
 import sys
+import time
 
 import numpy as np
 
-from .camera import HEIGHT, WIDTH
 from .controls import HOLD
 from .drive import drive
 from .session import Config, connect
@@ -25,6 +25,9 @@ def parse_args(argv=None):
     parser.add_argument("--vehicle", default=defaults.vehicle, help="CARLA vehicle blueprint ID")
     parser.add_argument("--spawn-point", type=int, help="Map index (default: first free point)")
     parser.add_argument("--dual-camera", action="store_true", help="Add the wide road camera")
+    parser.add_argument(
+        "--half-resolution", action="store_true", help="Stream 964x604 and upscale locally"
+    )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="Check CARLA sensors without openpilot")
     modes.add_argument(
@@ -49,23 +52,35 @@ def parse_args(argv=None):
 
 
 def check_sensors(session, frames):
+    width, height = session.resolution
+    started = time.monotonic()
     for _ in range(frames):
         obs = session.step(HOLD)
         for image in (obs.road, obs.wide):
             if image is None:
                 continue
-            pixels = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(HEIGHT, WIDTH, 4)
+            pixels = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(height, width, 4)
             if not pixels[::16, ::16, :3].any():
                 raise RuntimeError(f"Black camera image on frame {obs.frame}. Check GPU rendering.")
+    rate = frames / (time.monotonic() - started)
     print(
         f"CARLA sensor check passed. {frames} synchronized frames, "
-        f"{WIDTH}x{HEIGHT}, heading={obs.bearing:.1f}°, GPS={obs.gps}."
+        f"{width}x{height}, heading={obs.bearing:.1f}°, GPS={obs.gps}. "
+        f"Unpaced capture rate {rate:.1f} Hz."
     )
+    if rate < 20:
+        print("Capture is below 20 Hz. Try one camera, --half-resolution or a faster link.")
 
 
 def run(args):
     config = Config(
-        args.host, args.port, args.timeout, args.vehicle, args.spawn_point, args.dual_camera
+        host=args.host,
+        port=args.port,
+        timeout=args.timeout,
+        vehicle=args.vehicle,
+        spawn_point=args.spawn_point,
+        dual_camera=args.dual_camera,
+        half_resolution=args.half_resolution,
     )
     if not args.check:
         if sys.platform != "linux":
@@ -81,8 +96,7 @@ def run(args):
     print(f"Connecting to CARLA at {args.host}:{args.port}", flush=True)
     with connect(config) as session:
         # The IMU differentiates past positions. Let the vehicle settle before publishing.
-        for _ in range(10):
-            initial = session.step(HOLD)
+        initial = session.warmup()
         if args.check:
             check_sensors(session, args.frames or 20)
         else:

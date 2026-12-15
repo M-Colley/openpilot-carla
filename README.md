@@ -27,7 +27,19 @@ cd openpilot-carla
 uv run --locked --python 3.12 openpilot-carla --check
 ```
 
-For a remote server, append `--host HOST` to each adapter command. Use `--port PORT` for a custom RPC port. The probe holds the brake, discards ten warmup ticks and checks 20 frames. It requires matching sensor frame IDs, finite motion readings and nonblack camera output. Add `--dual-camera` to test the wide camera too.
+The probe holds the brake, discards ten synchronized warmup frames and checks 20 frames. It requires matching sensor frame IDs, finite motion readings and nonblack camera output. It reports the unpaced sensor rate. A live drive needs enough headroom for 20 Hz after conversion. Add `--dual-camera` to test the wide camera too.
+
+### Use a second PC
+
+Start CARLA on the GPU PC. On the client PC, replace `192.168.1.50` with the server's LAN address. From the `openpilot-carla` checkout, run the sensor check over the same network the drive will use.
+
+```bash
+uv run --locked --python 3.12 openpilot-carla --check --host 192.168.1.50 --half-resolution
+```
+
+Use `--half-resolution` on gigabit Ethernet. This option requests 964 × 604 pixels at the same fields of view. It reduces raw traffic from 186 to 47 MB/s per camera. The adapter upsamples each frame before sending it to openpilot. The lower resolution can affect perception. Use native resolution when bandwidth permits.
+
+An RPC connection error points to the host address, server startup or RPC port. A sensor timeout after connection points to rendering, streaming or competing tick clients. The default RPC port is 2000. If you launch CARLA with a custom port, pass that number to `--port` and allow the next two TCP ports on the server as well.
 
 ## Run openpilot
 
@@ -37,19 +49,26 @@ Run the adapter and openpilot in the same Ubuntu 24.04 x86-64 environment so the
 git clone --filter=blob:none https://github.com/commaai/openpilot.git
 cd openpilot
 git checkout --detach 5df3948e31e94c423a7402d06a19d7c3cf64383d
+sudo apt-get update
+sudo apt-get install -y llvm-dev
 ./tools/op.sh setup
 source .venv/bin/activate
-scons -j"$(nproc)"
+export LD_LIBRARY_PATH="$(llvm-config --libdir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+python -c 'import ctypes.util; assert ctypes.util.find_library("LLVM"), "libLLVM missing"'
+scons -j4
+test -s openpilot/selfdrive/modeld/models/driving_tinygrad.pkl
+test -s openpilot/selfdrive/modeld/models/driving_warp_1928x1208_tinygrad.pkl
 uv pip install ../openpilot-carla
 ```
 
-The [openpilot setup script](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/tools/op.sh) installs dependencies, initializes submodules and downloads model files. Run `uv pip install ../openpilot-carla` again if a later openpilot dependency sync removes the adapter.
+The [openpilot setup script](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/tools/op.sh) installs dependencies, initializes submodules and downloads model files. The [model build](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/selfdrive/modeld/SConscript) skips compilation when it cannot find LLVM. Confirm that both model checks succeed. Run `uv pip install ../openpilot-carla` again if a later openpilot dependency sync removes the adapter.
 
 In the first terminal, start the simulator manager from the openpilot checkout. Use the same `OPENPILOT_PREFIX` in both terminals to isolate simulation settings and sockets. The manager initializes simulated calibration and the adapter enables longitudinal control in this namespace.
 
 ```bash
 source .venv/bin/activate
 export OPENPILOT_PREFIX=carla
+export LD_LIBRARY_PATH="$(llvm-config --libdir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 mkdir -p "/dev/shm/msgq_$OPENPILOT_PREFIX"
 ./openpilot/tools/sim/launch_openpilot.sh
 ```
@@ -66,10 +85,16 @@ Press **2** once the UI allows engagement. Press **1** to resume or increase the
 
 ### Verify a drive
 
-For a bounded test, run the following command in the second terminal. A successful run reports 20 consecutive active frames above 1 m/s. The command exits with an error if the vehicle fails this check within 1,200 frames. A pass confirms engagement and motion. Lane tracking and controller accuracy require separate evaluation.
+For a bounded test, run the following command in the second terminal. The adapter must apply a positive throttle command during the engagement and record 20 consecutive active frames above 1 m/s. The command exits with an error if the vehicle fails this check within 1,200 frames. Lane tracking and controller accuracy require separate evaluation.
 
 ```bash
 openpilot-carla --test-drive --frames 1200
+```
+
+For a two-PC test, use the same address and camera options as the probe.
+
+```bash
+openpilot-carla --test-drive --host 192.168.1.50 --half-resolution
 ```
 
 For headless use, prefix the manager command with `CI=1` to disable the UI. Choose a clear stretch of road with `--spawn-point INDEX`. The default CARLA vehicle is `vehicle.tesla.model3`. The `--vehicle` option accepts another four-wheel vehicle with front steering. The emulated openpilot vehicle remains the 2022 Civic.

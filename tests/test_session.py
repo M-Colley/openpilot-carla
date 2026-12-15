@@ -251,3 +251,52 @@ def test_stream_timeout_uses_remaining_deadline(monkeypatch):
     stream.push(SimpleNamespace(frame=8))
     assert stream.receive(8, 10.5).frame == 8
     pending.get.assert_called_once_with(timeout=0.5)
+
+
+def test_remote_connection_failure_is_distinct_from_missing_sensor(server):
+    server.client.get_server_version.side_effect = RuntimeError("RPC timed out")
+    with (
+        pytest.raises(ConnectionError, match="RPC unavailable at simhost:3000"),
+        connect(Config(host="simhost", port=3000)),
+    ):
+        pytest.fail("Server should be unreachable")
+    server.client.get_world.assert_not_called()
+
+
+def test_rejects_mismatched_server_without_changing_world(server):
+    server.client.get_server_version.return_value = "0.10.0"
+    with pytest.raises(RuntimeError, match=r"matching CARLA 1\.0"), connect(Config()):
+        pytest.fail("Unexpected server version accepted")
+    server.world.apply_settings.assert_not_called()
+
+
+def test_half_resolution_retains_fov(server):
+    with connect(Config(dual_camera=True, half_resolution=True)) as session:
+        assert session.resolution == (964, 604)
+        cameras = server.world.spawn_actor.call_args_list[-2:]
+        for call, fov in zip(cameras, (NARROW_FOV, WIDE_FOV), strict=True):
+            attributes = dict(c.args for c in call.args[0].set_attribute.call_args_list)
+            assert (attributes["image_size_x"], attributes["image_size_y"]) == ("964", "604")
+            assert float(attributes["fov"]) == pytest.approx(fov)
+
+
+def test_initial_subscription_can_miss_first_tick(server):
+    sample = SimpleNamespace(
+        width=WIDTH,
+        height=HEIGHT,
+        compass=0.0,
+        accelerometer=carla.Vector3D(),
+        gyroscope=carla.Vector3D(),
+        latitude=1.0,
+        longitude=2.0,
+        altitude=3.0,
+    )
+    server.vehicle.get_wheel_steer_angle.side_effect = None
+    server.vehicle.get_wheel_steer_angle.return_value = 0.0
+    server.world.tick.side_effect = range(1, 12)
+    with connect(Config()) as session:
+        for stream in session.streams.values():
+            stream.receive = Mock(return_value=sample)
+        session.streams["road"].receive.side_effect = [TimeoutError(), *([sample] * 10)]
+        assert session.warmup().frame == 11
+        assert server.world.tick.call_count == 11
