@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  adapter:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10
+      - run: uv sync --locked --python 3.12
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync openpilot-carla --help
+      - run: uv build
+
+  openpilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SIMULATION: "1"
+      OPENPILOT_PREFIX: carla_ci
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: commaai/openpilot
+          ref: 5df3948e31e94c423a7402d06a19d7c3cf64383d
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10
+      - name: Build openpilot messaging and parameters
+        working-directory: upstream
+        run: |
+          uv sync --frozen --all-extras
+          source .venv/bin/activate
+          ext=$(python -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+          scons --minimal -j2 openpilot/common/libparams_c.so \
+            "msgq_repo/msgq/_ipc${ext}" "msgq_repo/msgq/visionipc/_visionipc${ext}"
+      - name: Exchange simulated sensor data and controls through openpilot IPC
+        working-directory: upstream
+        run: |
+          source .venv/bin/activate
+          uv pip install ..
+          export PYTHONPATH="$PWD:$PWD/msgq_repo:$PWD/opendbc_repo"
+          timeout 60 python ../tests/ipc_smoke.py

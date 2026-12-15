@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "openpilot-carla"
+version = "0.1.0"
+description = "Run openpilot's simulator against CARLA 1.0"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12,<3.13"
+dependencies = ["carla==1.0", "numpy>=2.0", "opencv-python-headless>=4.10"]
+
+[project.urls]
+Repository = "https://github.com/M-Colley/openpilot-carla"
+
+[project.scripts]
+openpilot-carla = "openpilot_carla.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.15"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

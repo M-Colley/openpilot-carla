@@ -1,0 +1,253 @@
+import math
+from queue import Queue
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import carla
+import pytest
+
+from openpilot_carla.camera import HEIGHT, NARROW_FOV, WIDE_FOV, WIDTH
+from openpilot_carla.controls import HOLD, STEER_RATIO, Command
+from openpilot_carla.session import STEP, Config, Stream, connect
+
+
+@pytest.fixture
+def server(monkeypatch):
+    events = []
+    original = carla.WorldSettings(no_rendering_mode=True, fixed_delta_seconds=0.1)
+    working = carla.WorldSettings(no_rendering_mode=True, fixed_delta_seconds=0.1)
+    points = [carla.Transform(carla.Location(x=x)) for x in (1, 2)]
+    vehicle = Mock()
+    vehicle.get_velocity.return_value = carla.Vector3D(3, 4, 12)
+    vehicle.get_wheel_steer_angle.side_effect = [10.0, 12.0]
+    vehicle.get_physics_control.return_value = carla.VehiclePhysicsControl(
+        wheels=[
+            carla.WheelPhysicsControl(max_steer_angle=angle, affected_by_steering=steering)
+            for angle, steering in ((36, True), (42, True), (0, False), (0, False))
+        ]
+    )
+    vehicle.destroy.side_effect = lambda: events.append("destroy vehicle")
+    world = Mock()
+    world.get_settings.side_effect = [original, working]
+    world.apply_settings.side_effect = lambda settings, timeout: events.append(
+        "set sync" if settings.synchronous_mode else "restore settings"
+    )
+    world.get_map.return_value.get_spawn_points.return_value = points
+    world.try_spawn_actor.return_value = vehicle
+    world.get_blueprint_library.return_value.find.side_effect = lambda kind: SimpleNamespace(
+        id=kind, set_attribute=Mock()
+    )
+    sensors = []
+
+    def spawn_sensor(blueprint, mount, *, attach_to):
+        sensor = Mock()
+        index = len(sensors)
+        sensor.stop.side_effect = lambda: events.append(f"stop sensor {index}")
+        sensor.destroy.side_effect = lambda: events.append(f"destroy sensor {index}")
+        assert attach_to is vehicle
+        sensors.append(sensor)
+        return sensor
+
+    world.spawn_actor.side_effect = spawn_sensor
+    client = Mock()
+    client.get_client_version.return_value = "1.0"
+    client.get_server_version.return_value = "1.0"
+    client.get_world.return_value = world
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(carla, "Client", factory)
+    return SimpleNamespace(
+        events=events,
+        original=original,
+        working=working,
+        points=points,
+        vehicle=vehicle,
+        world=world,
+        client=client,
+        factory=factory,
+        sensors=sensors,
+    )
+
+
+def test_configures_and_cleans_up_dual_camera_session(server):
+    config = Config(host="simhost", port=4321, timeout=2.5, spawn_point=1, dual_camera=True)
+    with connect(config) as session:
+        server.factory.assert_called_once_with("simhost", 4321)
+        server.client.set_timeout.assert_called_once_with(2.5)
+        assert server.working.synchronous_mode
+        assert not server.working.no_rendering_mode
+        assert server.working.fixed_delta_seconds == pytest.approx(STEP)
+        assert session.timeout == 2.5
+        assert session.wheel_lock == 36
+        blueprint, point = server.world.try_spawn_actor.call_args.args
+        assert blueprint.id == config.vehicle
+        blueprint.set_attribute.assert_called_once_with("role_name", "hero")
+        assert point is server.points[1]
+        assert tuple(session.streams) == ("imu", "gps", "road", "wide")
+        for call, kind, fov in zip(
+            server.world.spawn_actor.call_args_list,
+            ("sensor.other.imu", "sensor.other.gnss", "sensor.camera.rgb", "sensor.camera.rgb"),
+            (None, None, NARROW_FOV, WIDE_FOV),
+            strict=True,
+        ):
+            bp, mount = call.args
+            assert bp.id == kind
+            attributes = dict(call.args for call in bp.set_attribute.call_args_list)
+            assert attributes["sensor_tick"] == "0.0"
+            if fov is not None:
+                assert float(attributes["fov"]) == pytest.approx(fov)
+                assert attributes["image_size_x"] == str(WIDTH)
+                assert attributes["image_size_y"] == str(HEIGHT)
+                assert mount.location.x == pytest.approx(0.8)
+                assert mount.location.z == pytest.approx(1.22)
+    assert server.events == [
+        "set sync",
+        "stop sensor 3",
+        "destroy sensor 3",
+        "stop sensor 2",
+        "destroy sensor 2",
+        "stop sensor 1",
+        "destroy sensor 1",
+        "stop sensor 0",
+        "destroy sensor 0",
+        "destroy vehicle",
+        "restore settings",
+    ]
+    assert server.world.apply_settings.call_args.args == (server.original, 2.5)
+
+
+@pytest.mark.parametrize(
+    ("accel", "gyro", "expected_accel", "expected_gyro"),
+    [
+        ((0, 0, 9.81), (0, 0, 0), (0, 0, -9.81), (0, 0, 0)),
+        ((2, 0, 9.81), (0, 0, 0), (2, 0, -9.81), (0, 0, 0)),
+        ((1, 2, 9.81), (0.1, 0.2, 0.3), (1, 2, -9.81), (-0.1, -0.2, 0.3)),
+    ],
+    ids=("rest", "straight", "turning"),
+)
+def test_step_matches_sensor_frames_and_maps_observation(
+    server, accel, gyro, expected_accel, expected_gyro
+):
+    imu = SimpleNamespace(
+        frame=20,
+        compass=math.pi / 2,
+        accelerometer=carla.Vector3D(*accel),
+        gyroscope=carla.Vector3D(*gyro),
+    )
+    gps = SimpleNamespace(frame=20, latitude=51.0, longitude=-1.0, altitude=3.0)
+    road = SimpleNamespace(frame=20, width=WIDTH, height=HEIGHT)
+    wide = SimpleNamespace(frame=20, width=WIDTH, height=HEIGHT)
+    command = Command(angle=36 * STEER_RATIO / 2, throttle=0.2, brake=0.1, engaged=True)
+
+    def tick(timeout):
+        assert timeout == 0.1
+        control = server.vehicle.apply_control.call_args.args[0]
+        assert isinstance(control, carla.VehicleControl)
+        assert (control.steer, control.throttle, control.brake) == pytest.approx((-0.5, 0.2, 0.1))
+        for sensor, sample in zip(server.sensors, (imu, gps, road, wide), strict=True):
+            receive = sensor.listen.call_args.args[0]
+            receive(SimpleNamespace(frame=19))
+            receive(sample)
+        return 20
+
+    server.world.tick.side_effect = tick
+    with connect(Config(timeout=0.1, dual_camera=True)) as session:
+        observation = session.step(command)
+    assert observation.frame == 20
+    assert observation.road is road
+    assert observation.wide is wide
+    assert observation.velocity == (3, 4, -12)
+    assert observation.speed == 13
+    assert observation.steering_angle == pytest.approx(-11 * STEER_RATIO)
+    assert observation.gps == (51.0, -1.0, 3.0)
+    assert observation.bearing == pytest.approx(90)
+    # Decode the raw vectors using locationd's sensor-axis mapping.
+    for raw, expected in (
+        (observation.acceleration, expected_accel),
+        (observation.gyroscope, expected_gyro),
+    ):
+        x, y, z = raw
+        assert (-z, -y, -x) == pytest.approx(expected)
+    calls = server.vehicle.get_wheel_steer_angle.call_args_list
+    assert [call.args[0] for call in calls] == [
+        carla.VehicleWheelLocation.FL_Wheel,
+        carla.VehicleWheelLocation.FR_Wheel,
+    ]
+
+
+def test_partial_setup_failure_releases_spawned_actors(server):
+    spawn_sensor = server.world.spawn_actor.side_effect
+
+    def fail_on_gnss(bp, mount, *, attach_to):
+        if bp.id == "sensor.other.gnss":
+            raise RuntimeError("GNSS spawn failed")
+        return spawn_sensor(bp, mount, attach_to=attach_to)
+
+    server.world.spawn_actor.side_effect = fail_on_gnss
+    with pytest.raises(RuntimeError, match="GNSS spawn failed"), connect(Config()):
+        pytest.fail("Setup succeeded after a sensor failed to spawn")
+    assert server.events == [
+        "set sync",
+        "stop sensor 0",
+        "destroy sensor 0",
+        "destroy vehicle",
+        "restore settings",
+    ]
+
+
+def test_refuses_existing_synchronous_owner(server):
+    server.original.synchronous_mode = True
+    with pytest.raises(RuntimeError, match="already synchronous"), connect(Config()):
+        pytest.fail("Connected to a world with a synchronous owner")
+    server.world.apply_settings.assert_not_called()
+    server.world.try_spawn_actor.assert_not_called()
+
+
+def test_tick_timeout_restores_world(server):
+    server.world.tick.side_effect = TimeoutError("world tick timed out")
+    with (
+        pytest.raises(TimeoutError, match="world tick timed out"),
+        connect(Config(timeout=0.1)) as session,
+    ):
+        session.step(HOLD)
+    server.world.tick.assert_called_once_with(0.1)
+    assert server.events[-2:] == ["destroy vehicle", "restore settings"]
+
+
+def test_missing_sensor_uses_frame_deadline_and_restores_world(server, monkeypatch):
+    server.world.tick.return_value = 7
+    ticks = iter((10.0, 10.02))
+    monkeypatch.setattr(
+        "openpilot_carla.session.time", SimpleNamespace(monotonic=lambda: next(ticks))
+    )
+    with (
+        pytest.raises(TimeoutError, match="Missing imu for CARLA frame 7"),
+        connect(Config(timeout=0.01)) as session,
+    ):
+        assert tuple(session.streams) == ("imu", "gps", "road")
+        session.step(HOLD)
+    assert server.events[-2:] == ["destroy vehicle", "restore settings"]
+
+
+def test_stream_reports_future_frame_after_stale_sample():
+    stream = Stream("road")
+    stream.push(SimpleNamespace(frame=6))
+    stream.push(SimpleNamespace(frame=8))
+    with pytest.raises(RuntimeError, match="road skipped frame 7 and delivered 8"):
+        stream.receive(7, 0)
+
+
+def test_stream_reports_missing_frame_after_stale_sample():
+    stream = Stream("wide")
+    stream.push(SimpleNamespace(frame=6))
+    with pytest.raises(TimeoutError, match="Missing wide for CARLA frame 7"):
+        stream.receive(7, 0)
+
+
+def test_stream_timeout_uses_remaining_deadline(monkeypatch):
+    pending = Mock(spec=Queue, wraps=Queue())
+    stream = Stream("imu")
+    stream.pending = pending
+    monkeypatch.setattr("openpilot_carla.session.time", SimpleNamespace(monotonic=lambda: 10.0))
+    stream.push(SimpleNamespace(frame=8))
+    assert stream.receive(8, 10.5).frame == 8
+    pending.get.assert_called_once_with(timeout=0.5)

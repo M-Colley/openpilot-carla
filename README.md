@@ -1,0 +1,103 @@
+# openpilot for CARLA 1.0
+
+[![Tests](https://github.com/M-Colley/openpilot-carla/actions/workflows/test.yml/badge.svg)](https://github.com/M-Colley/openpilot-carla/actions/workflows/test.yml)
+
+This Python adapter connects the [openpilot simulator](https://github.com/commaai/openpilot/tree/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/tools/sim) to [CARLA 1.0](https://github.com/carla-simulator/carla/releases/tag/1.0). It sends road images, motion, GPS and simulated Honda Civic CAN messages to openpilot. It applies openpilot's steering and acceleration commands to a CARLA vehicle. Both upstream repositories stay unchanged.
+
+Use this software in simulation only. The adapter emulates vehicle hardware and driver monitoring. The automated tests use synthetic sensor inputs. A rendered closed-loop drive still needs verification.
+
+## Start CARLA
+
+Run the [CARLA 1.0 binary](https://carla-ue5.readthedocs.io/en/latest/start_quickstart/) on a dedicated GPU host. The adapter uses the current map and the first free spawn point. Leave the server in its default asynchronous mode. The adapter takes ownership of the clock while it runs.
+
+```bash
+# Linux, from the CARLA package directory
+./CarlaUnreal.sh -RenderOffScreen -nosound
+```
+
+On Windows 11, run `CarlaUnreal.exe -RenderOffScreen -nosound`. Camera sensors require rendering. Omit `-RenderOffScreen` to see the simulator window. Keep TCP ports 2000, 2001 and 2002 reachable from the client. Use localhost or a trusted high-bandwidth network. A single raw camera produces about 186 MB/s at 20 Hz.
+
+## Check the sensors
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands on Linux or Windows x86-64. This probe uses the CARLA client without loading openpilot.
+
+```bash
+git clone https://github.com/M-Colley/openpilot-carla.git
+cd openpilot-carla
+uv run --locked --python 3.12 openpilot-carla --check
+```
+
+For a remote server, append `--host HOST` to each adapter command. Use `--port PORT` for a custom RPC port. The probe holds the brake, discards ten warmup ticks and checks 20 frames. It requires matching sensor frame IDs, finite motion readings and nonblack camera output. Add `--dual-camera` to test the wide camera too.
+
+## Run openpilot
+
+Run the adapter and openpilot in the same Ubuntu 24.04 x86-64 environment so they share memory and local sockets. The CARLA server can run separately. These steps use CPython 3.12 and the openpilot revision pinned in CI. Start in the parent directory of `openpilot-carla`.
+
+```bash
+git clone --filter=blob:none https://github.com/commaai/openpilot.git
+cd openpilot
+git checkout --detach 5df3948e31e94c423a7402d06a19d7c3cf64383d
+./tools/op.sh setup
+source .venv/bin/activate
+scons -j"$(nproc)"
+uv pip install ../openpilot-carla
+```
+
+The [openpilot setup script](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/tools/op.sh) installs dependencies, initializes submodules and downloads model files. Run `uv pip install ../openpilot-carla` again if a later openpilot dependency sync removes the adapter.
+
+In the first terminal, start the simulator manager from the openpilot checkout. Use the same `OPENPILOT_PREFIX` in both terminals to isolate simulation settings and sockets. The manager initializes simulated calibration and the adapter enables longitudinal control in this namespace.
+
+```bash
+source .venv/bin/activate
+export OPENPILOT_PREFIX=carla
+./openpilot/tools/sim/launch_openpilot.sh
+```
+
+In a second terminal, from the same checkout, run the adapter.
+
+```bash
+source .venv/bin/activate
+export OPENPILOT_PREFIX=carla
+openpilot-carla
+```
+
+Press **2** once the UI allows engagement. Press **1** to resume or increase the set speed, **2** to decrease it, **3** to cancel, or **q** to quit. The adapter holds the vehicle while disengaged. Stop the manager separately with Ctrl+C. Use `--auto-engage` to request initial cruise engagement when openpilot is ready. Manual cruise input or the first engagement ends these requests.
+
+### Verify a drive
+
+For a bounded test, run the following command in the second terminal. A successful run reports 20 consecutive active frames above 1 m/s. The command exits with an error if the vehicle fails this check within 1,200 frames. A pass confirms engagement and motion. Lane tracking and controller accuracy require separate evaluation.
+
+```bash
+openpilot-carla --test-drive --frames 1200
+```
+
+For headless use, prefix the manager command with `CI=1` to disable the UI. Choose a clear stretch of road with `--spawn-point INDEX`. The default CARLA vehicle is `vehicle.tesla.model3`. The `--vehicle` option accepts another four-wheel vehicle with front steering. The emulated openpilot vehicle remains the 2022 Civic.
+
+## Timing and conversion
+
+| Signal | Adapter behavior |
+| --- | --- |
+| CARLA clock | One synchronous 50 ms step per frame. The status line reports achieved wall-clock frequency. |
+| Road cameras | 1928 × 1208 BGRA at 20 Hz. The adapter converts images to padded NV12 for VisionIPC. The horizontal fields of view are 40.01° and 119.07°. |
+| Motion | A separate 100 Hz loop samples the latest 20 Hz vehicle and IMU readings. It publishes GPS at 10 Hz and driver monitoring at 20 Hz. |
+| Steering | The adapter reverses the steering sign, applies the simulated Civic ratio of 15.38 and normalizes by the front wheel limit. Both measured front wheel angles feed back into CAN. |
+| Pedals | The adapter maps acceleration linearly to throttle and brake. Full command corresponds to 1.6 m/s² or −4 m/s². Actual acceleration depends on CARLA physics. |
+| Dropouts | Invalid or stale control messages trigger a brake hold after at most 250 ms of message age. A missed sensor frame or timeout ends the session. |
+
+The camera mount is 0.8 m forward and 1.22 m above the vehicle origin. The two fields of view follow [openpilot's camera intrinsics](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/common/transformations/camera.py). The adapter converts the IMU axes for [locationd](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/selfdrive/locationd/locationd.py) and sends GPS velocity in north, east, down order.
+
+A slow renderer stretches simulation time relative to openpilot's wall clock. Check that the reported rate stays near 20 Hz. If it falls behind, start with one camera and run the server locally. A second client that ticks the world can cause frame mismatches. On exit, the adapter stops its sensors, removes its vehicle and restores the prior world settings. A server crash or a forced process kill can prevent cleanup.
+
+## Development
+
+```bash
+uv sync --locked --python 3.12
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -q
+uv build
+```
+
+[CI](.github/workflows/test.yml) runs the unit tests with CARLA 1.0 Python bindings on Windows and Linux. A separate Linux job builds native openpilot libraries. It runs [an IPC test](tests/ipc_smoke.py) with synthetic camera frames and control messages through the real simulator publishers and subscribers. The two live checks above require a rendered CARLA server.
+
+[MIT license](LICENSE)

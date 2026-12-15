@@ -1,0 +1,89 @@
+"""Exercise native openpilot publishers and subscribers in an isolated Linux process."""
+
+from types import SimpleNamespace
+
+from msgq.visionipc import VisionIpcClient
+from opendbc.car.honda.values import CruiseButtons
+from openpilot.cereal import messaging
+from openpilot.cereal.visionipc import VisionStreamType
+
+from openpilot_carla.camera import HEIGHT, WIDTH
+from openpilot_carla.controls import HOLD
+from openpilot_carla.pilot import Pilot
+from openpilot_carla.session import Observation
+
+
+def image(pixel):
+    return SimpleNamespace(width=WIDTH, height=HEIGHT, raw_data=bytes(pixel) * (WIDTH * HEIGHT))
+
+
+def main():
+    controls = messaging.PubMaster(["carControl", "selfdriveState"])
+    pilot = Pilot(dual_camera=True, auto_engage=True)
+    signals = messaging.SubMaster(
+        [
+            "can",
+            "pandaStates",
+            "accelerometer",
+            "gyroscope",
+            "gpsLocationExternal",
+            "driverMonitoringState",
+            "peripheralState",
+            "narrowRoadCameraState",
+            "wideRoadCameraState",
+        ]
+    )
+    road = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_NARROW_ROAD, False)
+    wide = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_WIDE_ROAD, False)
+    assert road.connect(True) and wide.connect(True)
+    obs = Observation(
+        42,
+        (3.0, -4.0, 0.0),
+        -5.0,
+        (9.81, 0.0, 0.0),
+        (-0.25, 0.0, 0.0),
+        37.0,
+        (48.0, 2.0, 50.0),
+        image((0, 0, 255, 255)),
+        image((255, 0, 0, 255)),
+    )
+
+    ready = messaging.new_message("selfdriveState", valid=True)
+    ready.selfdriveState.engageable = True
+    controls.send("selfdriveState", ready)
+    assert pilot.update(obs, None) == HOLD
+    assert pilot.state.cruise_button == CruiseButtons.DECEL_SET
+    pilot.send_images(obs)
+    assert road.recv(timeout_ms=1000).data[0] == 82
+    assert wide.recv(timeout_ms=1000).data[0] == 41
+    assert road.frame_id == wide.frame_id == 0
+    signals.update(1000)
+    assert all(signals.seen.values()), signals.seen
+    assert len(signals["can"]) > 10
+    assert signals["pandaStates"][0].ignitionLine
+    assert signals["accelerometer"].acceleration.v[0] > 9.8
+    assert signals["gyroscope"].gyroUncalibrated.v[0] == -0.25
+    assert list(signals["gpsLocationExternal"].vNED) == [4, 3, 0]
+    assert signals["gpsLocationExternal"].speed == 5.0
+
+    active = messaging.new_message("selfdriveState", valid=True)
+    active.selfdriveState.active = True
+    controls.send("selfdriveState", active)
+    control = messaging.new_message("carControl", valid=True)
+    cc = control.carControl
+    cc.enabled = cc.latActive = cc.longActive = True
+    cc.actuators.steeringAngleDeg = 30.0
+    cc.actuators.accel = 0.8
+    controls.send("carControl", control)
+    command = pilot.update(obs, None)
+    assert pilot.state.cruise_button == 0
+    assert command.engaged
+    vehicle = command.vehicle_control(40.0)
+    assert vehicle.steer < 0 and abs(vehicle.throttle - 0.5) < 1e-6 and vehicle.brake == 0
+    pilot.update(obs, "3")
+    assert pilot.state.cruise_button == CruiseButtons.CANCEL
+    print("Passed CAN, IMU, GPS, dual VisionIPC, cruise and actuator checks.")
+
+
+if __name__ == "__main__":
+    main()
