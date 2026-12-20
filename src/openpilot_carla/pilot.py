@@ -20,7 +20,10 @@ class Pilot:
         if (W, H) != (WIDTH, HEIGHT):
             raise RuntimeError("Unsupported openpilot simulator resolution")
         self.layout = get_nv12_info(W, H)
-        Params().put_bool("AlphaLongitudinalEnabled", True, block=True)
+        params = Params()
+        params.put_bool("AlphaLongitudinalEnabled", True, block=True)
+        # selfdrived selects its GPS subscription once, when simulated ignition starts.
+        params.put_bool("UbloxAvailable", True, block=True)
         self.car = SimulatedCar()
         self.sensors = SimulatedSensors(dual_camera)
         self.state = SimulatorState()

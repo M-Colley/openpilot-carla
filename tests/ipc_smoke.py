@@ -7,6 +7,8 @@ from msgq.visionipc import VisionIpcClient
 from opendbc.car.honda.values import CruiseButtons
 from openpilot.cereal import messaging
 from openpilot.cereal.visionipc import VisionStreamType
+from openpilot.common.gps import get_gps_location_service
+from openpilot.common.params import Params
 
 from openpilot_carla.camera import HEIGHT, WIDTH
 from openpilot_carla.cli import MIN_OPENPILOT, require_openpilot
@@ -23,14 +25,17 @@ def image(pixel, divisor=1):
 def main():
     assert require_openpilot() == MIN_OPENPILOT, "CI must exercise the minimum openpilot release"
     controls = messaging.PubMaster(["carControl", "selfdriveState"])
+    params = Params()
+    params.put_bool("UbloxAvailable", False, block=True)
     pilot = Pilot(dual_camera=True, auto_engage=True)
+    gps_service = get_gps_location_service(params)
     signals = messaging.SubMaster(
         [
             "can",
             "pandaStates",
             "accelerometer",
             "gyroscope",
-            "gpsLocationExternal",
+            gps_service,
             "driverMonitoringState",
             "peripheralState",
             "narrowRoadCameraState",
@@ -67,8 +72,8 @@ def main():
     assert signals["pandaStates"][0].ignitionLine
     assert signals["accelerometer"].acceleration.v[0] > 9.8
     assert signals["gyroscope"].gyroUncalibrated.v[0] == -0.25
-    assert list(signals["gpsLocationExternal"].vNED) == [4, 3, 0]
-    assert signals["gpsLocationExternal"].speed == 5.0
+    assert list(signals[gps_service].vNED) == [4, 3, 0]
+    assert signals[gps_service].speed == 5.0
 
     half = replace(obs, frame=43, road=image((0, 255, 0, 255), 2), wide=image((0, 0, 0, 255), 2))
     pilot.send_images(half)
