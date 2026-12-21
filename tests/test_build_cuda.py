@@ -91,12 +91,22 @@ def test_build_twice_and_restore(checkout, missing):
     assert run(root, "--restore").returncode == 1
 
 
-def test_bad_lfs_download(checkout):
+@pytest.mark.parametrize("kind", ["missing", "pointer", "corrupt"])
+def test_bad_lfs_download(checkout, kind):
     root, models = checkout
-    (models / "driving_supercombo.onnx").write_bytes(b"corrupt")
+    model = models / "driving_supercombo.onnx"
+    if kind == "missing":
+        model.unlink()
+    elif kind == "pointer":
+        subprocess.run(["git", "restore", "--", model], cwd=root, check=True)
+    else:
+        model.write_bytes(b"corrupt")
     result = run(root)
     assert result.returncode == 1
-    assert "git lfs pull" in result.stderr
+    assert "./tools/lfs.sh pull" in result.stderr
+    assert model.name in result.stderr
+    assert (models / DRIVING).read_bytes() == b"cpu model"
+    assert (models / WARP).read_bytes() == b"cpu warp"
 
 
 @pytest.mark.parametrize(

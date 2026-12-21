@@ -10,7 +10,7 @@ Use this software in simulation only. The adapter emulates vehicle hardware and 
 
 ## Start CARLA
 
-Run the [CARLA 1.0 binary](https://carla-ue5.readthedocs.io/en/latest/start_quickstart/) on a dedicated GPU host. The adapter uses the current map and the first free spawn point. Leave the server in its default asynchronous mode. The adapter takes ownership of the clock while it runs.
+Run the [CARLA 1.0 binary](https://carla-ue5.readthedocs.io/en/latest/start_quickstart/) on a dedicated GPU host. The adapter uses the current map and the first free spawn point. Leave the server in its default asynchronous mode. The adapter takes ownership of the clock while it runs. The [Windows launcher](#launch-a-drive-from-powershell) starts its own server. Skip manual server startup for that option.
 
 ```bash
 # Linux, from the CARLA package directory
@@ -63,7 +63,7 @@ test -s openpilot/selfdrive/modeld/models/driving_warp_1928x1208_tinygrad.pkl
 uv pip install ../openpilot-carla
 ```
 
-The [openpilot setup script](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/tools/op.sh) installs dependencies, initializes submodules and downloads model files. The [model build](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/selfdrive/modeld/SConscript) skips compilation when it cannot find LLVM. Confirm that both model checks succeed. Run `uv pip install ../openpilot-carla` again if a later openpilot dependency sync removes the adapter.
+The [openpilot setup script](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/tools/op.sh) installs dependencies, initializes submodules and downloads model files. If an ONNX file still contains an LFS pointer, run `./tools/lfs.sh pull` from the openpilot checkout. For a missing or corrupt file, back up local changes and restore the tracked pointer first. The [model build](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/selfdrive/modeld/SConscript) skips compilation when it cannot find LLVM. Confirm that both model checks succeed. Run `uv pip install ../openpilot-carla` again if a later openpilot dependency sync removes the adapter.
 
 On Ubuntu 26.04 with CPython 3.12, use the following build command to avoid feature macro warnings from Python headers.
 
@@ -83,7 +83,27 @@ export DEV=CUDA:PTX HCQ_RUNTIME_DEV=CPU:LLVM CUDA_SCALE_LAUNCH_QUEUES=4x
 
 Set these variables in every terminal that starts the manager with the CUDA models. The larger launch queues resolved a stall during compilation on WSL. To return to CPU inference, run `python ../openpilot-carla/scripts/build_cuda.py "$PWD" --restore` and `unset DEV HCQ_RUNTIME_DEV CUDA_SCALE_LAUNCH_QUEUES`. Restore the saved CPU files before changing openpilot revisions.
 
-### Start the manager and adapter
+### Launch a drive from PowerShell
+
+Build openpilot and install the adapter in WSL using the steps above. Keep a copy of this adapter checkout on Windows. From that directory, specify the Windows CARLA package directory and the absolute Linux path to the built openpilot checkout. The script uses the default WSL distribution unless you pass `-Distribution`.
+
+```powershell
+.\scripts\Start-CarlaDrive.ps1 -CarlaDirectory 'C:\CARLA' -Openpilot '/home/user/openpilot' -Cuda -Check
+```
+
+Use `-Cuda` with the CUDA artifacts and omit it for CPU builds. Use `-Check` to require sustained motion. Omit `-Check` to run 365 frames or pass `-Frames 500` to set another duration. A frame limit ends the drive even if the car remains stopped.
+
+The launcher starts Town10HD_Opt offscreen on Windows. Reserve TCP ports 2260 through 2262 and 8260. Use `-Port` to change the first of the three consecutive server ports. The tested WSL configuration used mirrored networking. If WSL cannot reach Windows through localhost, pass the Windows host address with `-CarlaHost`.
+
+The launcher waits for the simulator and the first openpilot manager state. It uses an isolated openpilot prefix and stops its own processes on exit. Windows can take several minutes to release the simulator ports under GPU load. The launcher reports a shutdown failure if the process remains after 180 seconds.
+
+For a dedicated server that is already running on Town10HD_Opt, run the Linux helper from the openpilot checkout. Adjust the RPC port to match the server. The helper expects an asynchronous world without spawned vehicles or sensors.
+
+```bash
+.venv/bin/python ../openpilot-carla/scripts/run_drive.py --port 2000 --cuda --test-drive
+```
+
+### Start the manager and adapter manually
 
 In the first terminal, start the simulator manager from the openpilot checkout. Use the same `OPENPILOT_PREFIX` in both terminals to isolate simulation settings and sockets. The manager initializes simulated calibration. The adapter enables longitudinal control and selects the external GPS receiver in this namespace before simulated ignition.
 
