@@ -14,10 +14,15 @@ from tempfile import TemporaryDirectory
 def verify_model(root: Path, model: Path):
     path = model.relative_to(root).as_posix()
     pointer = subprocess.check_output(["git", "show", f":{path}"], cwd=root, text=True)
-    with model.open("rb") as source:
-        digest = hashlib.file_digest(source, "sha256").hexdigest()
-    if f"oid sha256:{digest}" not in pointer.splitlines():
-        raise ValueError(f"Missing or corrupt driving model. Run git lfs pull --include={path}")
+    if model.is_file():
+        with model.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if f"oid sha256:{digest}" in pointer.splitlines():
+            return
+    raise ValueError(
+        f"Missing or corrupt driving model. Back up local changes and restore the indexed "
+        f"pointer for {path}. Run ./tools/lfs.sh pull from the openpilot checkout."
+    )
 
 
 def compile_models(root: Path, model: Path, driving: Path, warp: Path):
