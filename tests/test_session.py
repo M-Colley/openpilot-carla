@@ -202,6 +202,51 @@ def test_refuses_existing_synchronous_owner(server):
     server.world.try_spawn_actor.assert_not_called()
 
 
+def test_lead_vehicle_waits_for_continuous_engagement_and_cleans_up(server):
+    lane = server.world.get_map.return_value.get_waypoint.return_value
+    lane.is_junction = False
+    lane.next.return_value = [SimpleNamespace(is_junction=False, transform=carla.Transform())]
+    lead = Mock()
+    server.world.try_spawn_actor.side_effect = [server.vehicle, lead]
+    tm = server.client.get_trafficmanager.return_value
+    tm.get_port.return_value = 8260
+
+    with connect(Config(lead_vehicle=True, tm_port=8260)) as session:
+        assert session.lead.actor is lead
+        server.client.get_trafficmanager.assert_called_once_with(8260)
+        lane.next.assert_called_once_with(10.0)
+        assert lead.apply_control.call_args.args[0].brake == 1.0
+        session.lead.update(True)
+        session.lead.update(False)
+        for _ in range(24):
+            session.lead.update(True)
+        lead.set_autopilot.assert_not_called()
+        for _ in range(3):
+            session.lead.update(True)
+        lead.set_autopilot.assert_called_once_with(True, 8260)
+        tm.auto_lane_change.assert_called_once_with(lead, False)
+        tm.set_desired_speed.assert_called_once_with(lead, 30.0)
+        server.vehicle.set_autopilot.assert_not_called()
+
+    lead.set_autopilot.assert_called_with(False, 8260)
+    lead.destroy.assert_called_once_with()
+    tm.set_synchronous_mode.assert_called_with(False)
+    assert server.events[-2:] == ["destroy vehicle", "restore settings"]
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_failed_lead_vehicle_setup_cleans_up_ego(server, blocked):
+    lane = server.world.get_map.return_value.get_waypoint.return_value
+    lane.is_junction = False
+    point = SimpleNamespace(is_junction=False, transform=carla.Transform())
+    lane.next.return_value = [point] if blocked else [point, point]
+    server.world.try_spawn_actor.side_effect = [server.vehicle, None]
+    with pytest.raises(RuntimeError, match="spawn-point"), connect(Config(lead_vehicle=True)):
+        pytest.fail("Missing lead vehicle")
+    server.client.get_trafficmanager.assert_not_called()
+    assert server.events[-2:] == ["destroy vehicle", "restore settings"]
+
+
 def test_tick_timeout_restores_world(server):
     server.world.tick.side_effect = TimeoutError("world tick timed out")
     with (

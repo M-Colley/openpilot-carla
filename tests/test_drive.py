@@ -18,6 +18,9 @@ from openpilot_carla.drive import Link, drive
         ["--spawn-point", "-1"],
         ["--check", "--auto-engage"],
         ["--test-drive", "--frames", "19"],
+        ["--lead-vehicle", "--check"],
+        ["--lead-vehicle", "--tm-port", "2001"],
+        ["--lead-vehicle", "--tm-port", "65536"],
     ],
 )
 def test_invalid_options(args):
