@@ -50,6 +50,17 @@ def parse_args(argv=None):
     parser.add_argument("--spawn-point", type=int, help="Map index (default: first free point)")
     parser.add_argument("--dual-camera", action="store_true", help="Add the wide road camera")
     parser.add_argument(
+        "--lead-vehicle",
+        action="store_true",
+        help="Start behind a vehicle that leaves after engagement",
+    )
+    parser.add_argument(
+        "--tm-port",
+        type=int,
+        default=defaults.tm_port,
+        help="Dedicated Traffic Manager port for the lead vehicle",
+    )
+    parser.add_argument(
         "--half-resolution", action="store_true", help="Stream 964x604 and upscale locally"
     )
     modes = parser.add_mutually_exclusive_group()
@@ -64,6 +75,12 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65533:
         parser.error("--port must be between 1 and 65533")
+    if args.lead_vehicle and args.check:
+        parser.error("--lead-vehicle requires a drive")
+    if not 1 <= args.tm_port <= 65535 or (
+        args.lead_vehicle and args.port <= args.tm_port <= args.port + 2
+    ):
+        parser.error("Choose a valid Traffic Manager port outside the CARLA server ports")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be finite and positive")
     if args.spawn_point is not None and args.spawn_point < 0:
@@ -104,6 +121,8 @@ def run(args):
         vehicle=args.vehicle,
         spawn_point=args.spawn_point,
         dual_camera=args.dual_camera,
+        lead_vehicle=args.lead_vehicle,
+        tm_port=args.tm_port,
         half_resolution=args.half_resolution,
     )
     if not args.check:
@@ -125,7 +144,7 @@ def run(args):
         if args.check:
             check_sensors(session, args.frames or 20)
         else:
-            pilot = Pilot(args.dual_camera, args.auto_engage or args.test_drive)
+            pilot = Pilot(args.dual_camera, args.auto_engage or args.test_drive, args.vehicle)
             frames = args.frames or (1200 if args.test_drive else None)
             drive(session, pilot, initial, frames, args.test_drive)
 

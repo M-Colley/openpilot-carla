@@ -23,24 +23,37 @@ class Messages(dict):
 
 def test_real_carla_bindings():
     assert carla.Client("127.0.0.1", 2000).get_client_version() == "1.0"
-    cc = read_command(Messages(), 1.1).vehicle_control(60)
+    messages = Messages()
+    messages["carControl"].actuators.accel = 0.284
+    cc = read_command(messages, 1.1).vehicle_control(60)
     assert isinstance(cc, carla.VehicleControl)
-    assert (cc.steer, cc.throttle, cc.brake) == pytest.approx((-0.5, 0.5, 0.0))
+    assert (cc.steer, cc.throttle, cc.brake) == pytest.approx((-0.5, 0.2, 0.0))
 
 
-@pytest.mark.parametrize(("accel", "throttle", "brake"), [(4, 1, 0), (-2, 0, 0.5), (-9, 0, 1)])
+@pytest.mark.parametrize(
+    ("accel", "throttle", "brake"),
+    [(8, 1, 0), (1.775, 0.5, 0), (0, 0, 0), (-2.1, 0, 0.2), (-12, 0, 1)],
+)
 def test_clamps_and_separates_pedals(accel, throttle, brake):
     messages = Messages()
     messages["carControl"].actuators.accel = accel
     messages["carControl"].actuators.steeringAngleDeg = -1000.0
     cc = read_command(messages, 1.1).vehicle_control(30)
-    assert (cc.steer, cc.throttle, cc.brake) == (1, throttle, brake)
+    assert (cc.steer, cc.throttle, cc.brake) == pytest.approx((1, throttle, brake))
+
+
+def test_custom_blueprint_keeps_original_simulator_pedal_scale():
+    messages = Messages()
+    assert read_command(messages, 1.1, "vehicle.other").throttle == 0.5
+    messages["carControl"].actuators.accel = -2
+    assert read_command(messages, 1.1, "vehicle.other").brake == 0.5
 
 
 def test_independent_lateral_and_longitudinal_gates():
     messages = Messages()
     cc = messages["carControl"]
     cc.latActive = False
+    cc.actuators.accel = 1.775
     assert read_command(messages, 1.1) == Command(throttle=0.5, engaged=True)
     cc.latActive, cc.longActive = True, False
     assert read_command(messages, 1.1) == Command(angle=30 * STEER_RATIO, engaged=True)

@@ -11,12 +11,12 @@ from openpilot.tools.sim.lib.simulated_car import SimulatedCar
 from openpilot.tools.sim.lib.simulated_sensors import SimulatedSensors
 
 from .camera import HEIGHT, WIDTH, to_nv12
-from .controls import Command, fresh, read_command
+from .controls import DEFAULT_VEHICLE, Command, fresh, read_command
 from .session import Observation
 
 
 class Pilot:
-    def __init__(self, dual_camera: bool, auto_engage: bool):
+    def __init__(self, dual_camera: bool, auto_engage: bool, vehicle: str = DEFAULT_VEHICLE):
         if (W, H) != (WIDTH, HEIGHT):
             raise RuntimeError("Unsupported openpilot simulator resolution")
         self.layout = get_nv12_info(W, H)
@@ -26,7 +26,10 @@ class Pilot:
         params.put_bool("UbloxAvailable", True, block=True)
         self.car = SimulatedCar()
         self.sensors = SimulatedSensors(dual_camera)
+        self.model = messaging.sub_sock("modelV2", conflate=True, timeout=100)
+        self.model_started = False
         self.state = SimulatorState()
+        self.vehicle = vehicle
         self.auto_engage = auto_engage
         self.next_set = 0.0
         self.index = 0
@@ -36,9 +39,19 @@ class Pilot:
         upscale = obs.road.width == W // 2
         road = to_nv12(obs.road, self.layout, upscale=upscale)
         wide = to_nv12(obs.wide, self.layout, upscale=upscale) if obs.wide is not None else None
-        self.sensors.camerad.cam_send_yuv_road(road)
+        # modeld conflates unread frames. Give it time to finish the previous pair
+        # while the independent CAN loop runs. Startup and stalled inference stay bounded.
+        camera = self.sensors.camerad
+        result = messaging.recv_one_or_none(self.model)
+        if result is not None:
+            self.model_started = True
+        if self.model_started and (
+            result is None or result.modelV2.frameId < camera.frame_road_id - 1
+        ):
+            messaging.recv_one(self.model)
+        camera.cam_send_yuv_road(road)
         if wide is not None:
-            self.sensors.camerad.cam_send_yuv_wide_road(wide)
+            camera.cam_send_yuv_wide_road(wide)
 
     def _send_imu(self, obs: Observation):
         for service, field, vector in (
@@ -77,7 +90,7 @@ class Pilot:
         sm = self.car.sm
         sm.update(0)
         now = time.monotonic()
-        command = read_command(sm, now)
+        command = read_command(sm, now, self.vehicle)
         self.state.velocity = vec3(*obs.velocity)
         self.state.steering_angle = obs.steering_angle
         self.state.is_engaged = command.engaged

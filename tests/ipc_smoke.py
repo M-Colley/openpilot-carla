@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from msgq.visionipc import VisionIpcClient
 from opendbc.car.honda.values import CruiseButtons
@@ -24,7 +25,7 @@ def image(pixel, divisor=1):
 
 def main():
     assert require_openpilot() == MIN_OPENPILOT, "CI must exercise the minimum openpilot release"
-    controls = messaging.PubMaster(["carControl", "selfdriveState"])
+    controls = messaging.PubMaster(["carControl", "selfdriveState", "modelV2"])
     params = Params()
     params.put_bool("UbloxAvailable", False, block=True)
     pilot = Pilot(dual_camera=True, auto_engage=True)
@@ -76,11 +77,23 @@ def main():
     assert signals[gps_service].speed == 5.0
 
     half = replace(obs, frame=43, road=image((0, 255, 0, 255), 2), wide=image((0, 0, 0, 255), 2))
-    pilot.send_images(half)
+    result = messaging.new_message("modelV2", valid=True)
+    result.modelV2.frameId = road.frame_id
+    controls.send("modelV2", result)
+    with patch.object(messaging, "recv_one", wraps=messaging.recv_one) as wait:
+        pilot.send_images(half)
+        wait.assert_not_called()
     assert road.recv(timeout_ms=1000).data[0] == 145
     assert wide.recv(timeout_ms=1000).data[0] == 16
     assert road.frame_id == wide.frame_id == 1
     assert (road.width, road.height) == (WIDTH, HEIGHT)
+
+    # A stalled model cannot block later camera frames indefinitely.
+    with patch.object(messaging, "recv_one", wraps=messaging.recv_one) as wait:
+        pilot.send_images(half)
+        wait.assert_called_once_with(pilot.model)
+    assert road.recv(timeout_ms=1000) is not None and wide.recv(timeout_ms=1000) is not None
+    assert road.frame_id == wide.frame_id == 2
 
     active = messaging.new_message("selfdriveState", valid=True)
     active.selfdriveState.active = True
@@ -89,7 +102,7 @@ def main():
     cc = control.carControl
     cc.enabled = cc.latActive = cc.longActive = True
     cc.actuators.steeringAngleDeg = 30.0
-    cc.actuators.accel = 0.8
+    cc.actuators.accel = 1.775
     controls.send("carControl", control)
     command = pilot.update(obs, None)
     assert pilot.state.cruise_button == 0
