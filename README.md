@@ -93,7 +93,9 @@ Build openpilot and install the adapter in WSL using the steps above. Keep a cop
 
 Use `-Cuda` with the CUDA artifacts and omit it for CPU builds. Use `-Check` to require sustained motion. Omit `-Check` to run 365 frames or pass `-Frames 500` to set another duration. A frame limit ends the drive even if the car remains stopped.
 
-The launcher starts Town10HD_Opt offscreen on Windows. Reserve TCP ports 2260 through 2262 and 8260. Use `-Port` to change the first of the three consecutive server ports. The tested WSL configuration used mirrored networking. If WSL cannot reach Windows through localhost, pass the Windows host address with `-CarlaHost`. The launcher waits for the simulator and the first openpilot manager state. It uses an isolated openpilot prefix and stops its own processes on exit.
+The launcher starts Town10HD_Opt offscreen on Windows. Reserve TCP ports 2260 through 2262 and 8260. Use `-Port` to change the first of the three consecutive server ports. The tested WSL configuration used mirrored networking. If WSL cannot reach Windows through localhost, pass the Windows host address with `-CarlaHost`.
+
+The launcher waits for the simulator and the first openpilot manager state. It uses an isolated openpilot prefix and stops its own processes on exit. Windows can take several minutes to release the simulator ports under GPU load. The launcher reports a shutdown failure if the process remains after 180 seconds.
 
 For a dedicated server that is already running on Town10HD_Opt, run the Linux helper from the openpilot checkout. Adjust the RPC port to match the server. The helper expects an asynchronous world without spawned vehicles or sensors.
 

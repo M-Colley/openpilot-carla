@@ -45,7 +45,10 @@ finally {
         if (-not $server.HasExited) {
             $server.Kill()
             if (-not $server.WaitForExit(30000)) {
-                throw "CARLA process $($server.Id) did not exit within 30 seconds."
+                Write-Host "Waiting for Windows to release CARLA process $($server.Id)."
+                if (-not $server.WaitForExit(150000)) {
+                    throw "CARLA process $($server.Id) did not exit within 180 seconds."
+                }
             }
         }
     }
