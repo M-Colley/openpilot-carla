@@ -65,7 +65,7 @@ uv pip install ../openpilot-carla
 
 The [openpilot setup script](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/tools/op.sh) installs dependencies, initializes submodules and downloads model files. The [model build](https://github.com/commaai/openpilot/blob/5df3948e31e94c423a7402d06a19d7c3cf64383d/openpilot/selfdrive/modeld/SConscript) skips compilation when it cannot find LLVM. Confirm that both model checks succeed. Run `uv pip install ../openpilot-carla` again if a later openpilot dependency sync removes the adapter.
 
-In the first terminal, start the simulator manager from the openpilot checkout. Use the same `OPENPILOT_PREFIX` in both terminals to isolate simulation settings and sockets. The manager initializes simulated calibration and the adapter enables longitudinal control in this namespace.
+In the first terminal, start the simulator manager from the openpilot checkout. Use the same `OPENPILOT_PREFIX` in both terminals to isolate simulation settings and sockets. The manager initializes simulated calibration. The adapter enables longitudinal control and selects the external GPS receiver in this namespace before simulated ignition.
 
 ```bash
 source .venv/bin/activate
